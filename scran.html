@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ระบบสแกนใบหน้าด้วย HTML และ Tailwind</title>
+    <!-- ลิงก์ Tailwind CSS (CDN) -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* กำหนดให้ video และ canvas ซ้อนทับกัน */
+        #video, #canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        /* ซ่อนวิดีโอเริ่มต้นจนกว่าจะเริ่มทำงาน */
+        #video {
+            opacity: 0;
+        }
+    </style>
+    <!-- กำหนด Font Inter สำหรับความสวยงาม -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                    },
+                }
+            }
+        }
+    </script>
+    <!-- Firebase Imports for Environment (Required Setup) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global variables provided by the environment
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+        
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        // Authentication and Status Check
+        async function authenticateUser() {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+                console.log("Firebase authentication successful.");
+                window.isAuthReady = true;
+                if (window.onAuthReady) window.onAuthReady();
+            } catch (error) {
+                console.error("Firebase authentication failed:", error);
+            }
+        }
+        authenticateUser();
+    </script>
+</head>
+
+<body class="bg-gray-900 min-h-screen flex flex-col items-center justify-center p-4">
+
+    <!-- FACE API JS - ลิงก์ไลบรารีหลัก -->
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+
+    <!-- Main Application Card -->
+    <div class="bg-gray-800 p-6 sm:p-10 rounded-3xl shadow-2xl w-full max-w-xl mx-auto text-center border border-blue-700/50">
+        
+        <h1 class="text-4xl font-extrabold text-white mb-2">
+            Face Scan System
+        </h1>
+        <p class="text-blue-400 mb-6 font-medium">ระบบยืนยันตัวตนด้วยใบหน้า</p>
+
+        <!-- ส่วนแสดงวิดีโอและผลลัพธ์การตรวจจับ -->
+        <div class="relative w-full pb-[75%] bg-black rounded-xl overflow-hidden shadow-inner mb-6">
+            <!-- องค์ประกอบ Video และ Canvas จะวางซ้อนกันอยู่ -->
+            <video id="video" autoplay muted playsinline class="absolute top-0 left-0 w-full h-full object-cover"></video>
+            <canvas id="canvas" class="absolute top-0 left-0 w-full h-full"></canvas>
+            <div id="videoPlaceholder" class="absolute top-0 left-0 w-full h-full flex items-center justify-center text-gray-400 text-lg font-semibold">
+                Waiting for Camera Feed...
+            </div>
+        </div>
+
+        <!-- ปุ่มการทำงาน -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <button id="startButton" 
+                    class="px-6 py-3 bg-green-600 text-white font-bold rounded-xl hover:bg-green-700 transition duration-300 shadow-lg transform hover:scale-[1.02] active:scale-95 disabled:bg-gray-500 disabled:shadow-none"
+                    disabled>
+                ▶️ เริ่มสแกนใบหน้า
+            </button>
+            <button id="enrollButton" disabled
+                    class="px-6 py-3 bg-blue-600 text-white font-bold rounded-xl hover:bg-blue-700 transition duration-300 shadow-lg transform hover:scale-[1.02] active:scale-95 disabled:bg-gray-500 disabled:shadow-none">
+                👤 ลงทะเบียนใบหน้า (Enroll)
+            </button>
+        </div>
+
+        <!-- ส่วนแสดงสถานะ -->
+        <div class="mt-6 p-4 bg-gray-700 rounded-lg">
+            <p id="statusMessage" class="text-sm text-gray-200">
+                ⚠️ โปรดรอการโหลดโมเดลและอนุญาตการเข้าถึงกล้อง
+            </p>
+        </div>
+
+    </div>
+    
+    <script>
+        const video = document.getElementById('video');
+        const canvas = document.getElementById('canvas');
+        const statusMessage = document.getElementById('statusMessage');
+        const startButton = document.getElementById('startButton');
+        const enrollButton = document.getElementById('enrollButton');
+        const videoPlaceholder = document.getElementById('videoPlaceholder');
+        
+        let isCameraActive = false;
+        let detectionInterval = null;
+
+        // Configuration for face-api.js
+        const detectionOptions = new faceapi.TinyFaceDetectorOptions({ inputSize: 256, scoreThreshold: 0.5 });
+        const MODEL_URL = '/models'; // *** ต้องมีโฟลเดอร์ /models ที่มีไฟล์โมเดลอยู่ ***
+
+        // --- 1. Load Models ---
+        async function loadModels() {
+            try {
+                statusMessage.textContent = 'กำลังโหลดโมเดลการตรวจจับใบหน้า...';
+                await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+                await faceapi.nets.faceLandmark68Net.loadFromUri(MODEL_URL);
+                await faceapi.nets.faceRecognitionNet.loadFromUri(MODEL_URL);
+                statusMessage.textContent = '✅ โหลดโมเดลสำเร็จ! กด "เริ่มสแกนใบหน้า"';
+                startButton.disabled = false;
+            } catch (err) {
+                statusMessage.textContent = '❌ ข้อผิดพลาดในการโหลดโมเดล: โปรดตรวจสอบว่ามีโฟลเดอร์ /models ที่ถูกต้อง';
+                console.error("Error loading face-api models:", err);
+            }
+        }
+
+        // --- 2. Start Video Stream ---
+        async function startVideo() {
+            if (isCameraActive) return;
+
+            statusMessage.textContent = 'กำลังขอสิทธิ์เข้าถึงกล้อง...';
+            try {
+                // ขอสิทธิ์เข้าถึงกล้อง
+                const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+                video.srcObject = stream;
+                isCameraActive = true;
+                video.style.opacity = 1;
+                videoPlaceholder.style.display = 'none';
+
+                // เมื่อวิดีโอโหลดข้อมูลเมตาดาต้าเสร็จสิ้น
+                video.addEventListener('loadedmetadata', () => {
+                    // ปรับขนาด canvas ให้เท่ากับวิดีโอ
+                    const displaySize = { width: video.offsetWidth, height: video.offsetHeight };
+                    faceapi.matchDimensions(canvas, displaySize);
+
+                    statusMessage.textContent = 'กล้องเปิดแล้ว! กำลังรอการตรวจจับ...';
+
+                    // 3. เริ่มวนซ้ำการตรวจจับใบหน้า
+                    if (detectionInterval) clearInterval(detectionInterval);
+                    detectionInterval = setInterval(async () => {
+                        // ตรวจจับใบหน้าทั้งหมด
+                        const detections = await faceapi.detectAllFaces(video, detectionOptions)
+                                                        .withFaceLandmarks()
+                                                        .withFaceDescriptors();
+                        
+                        // ปรับผลลัพธ์ให้เข้ากับขนาดของ canvas
+                        const resizedDetections = faceapi.resizeResults(detections, displaySize);
+                        
+                        // ล้าง canvas ก่อนวาดใหม่
+                        canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+                        
+                        // วาดกล่องครอบใบหน้า
+                        faceapi.draw.drawDetections(canvas, resizedDetections);
+                        
+                        if (detections.length > 0) {
+                            enrollButton.disabled = false;
+                            statusMessage.textContent = `👁️ ตรวจพบใบหน้า ${detections.length} หน้า`;
+                            // ในระบบจริง: ทำการรู้จำ (Recognition) ที่นี่
+                        } else {
+                            enrollButton.disabled = true;
+                            statusMessage.textContent = 'โปรดมองตรงไปที่กล้องเพื่อตรวจจับใบหน้า';
+                        }
+                    }, 100); // ตรวจสอบทุก 100 มิลลิวินาที
+                }, { once: true }); // ให้ทำงานแค่ครั้งเดียว
+                
+            } catch (err) {
+                statusMessage.textContent = `❌ ข้อผิดพลาด: ไม่สามารถเข้าถึงกล้องได้ (${err.name}). โปรดอนุญาต.`;
+                console.error("Error accessing camera:", err);
+                startButton.disabled = false; // ให้ผู้ใช้ลองใหม่
+                isCameraActive = false;
+            }
+        }
+
+        // --- 4. Event Listeners ---
+        startButton.addEventListener('click', () => {
+            startButton.disabled = true;
+            startVideo();
+        });
+
+        enrollButton.addEventListener('click', () => {
+            if (isCameraActive) {
+                // นี่คือจุดที่คุณจะเรียกใช้ฟังก์ชันการลงทะเบียนใบหน้า
+                statusMessage.textContent = '✅ กำลังลงทะเบียนใบหน้า... (ฟังก์ชันยังไม่สมบูรณ์)';
+                console.log('Enrollment initiated...');
+                // ในการใช้งานจริง คุณจะจับภาพใบหน้า, สร้าง Descriptor, และบันทึกใน Firestore
+            }
+        });
+
+        // --- 5. Initialization ---
+        // เมื่อ Auth พร้อม (จำเป็นสำหรับสภาพแวดล้อมนี้) ให้เริ่มโหลดโมเดล
+        window.onAuthReady = () => {
+            loadModels();
+        };
+        
+        // ถ้า Firebase Auth พร้อมตั้งแต่แรก ก็โหลดโมเดลเลย
+        if (window.isAuthReady) {
+            loadModels();
+        } else {
+            // โหลดโมเดลทันที เพื่อไม่ให้รอ auth นานเกินไป หากไม่มี Firestore data
+            loadModels();
+        }
+
+    </script>
+</body>
+</html>
